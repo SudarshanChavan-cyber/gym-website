@@ -1,4 +1,37 @@
+'use client';
+
+import { useState } from 'react';
+import Link from 'next/link';
+import { supabase } from './supabase';
+
 export default function Home() {
+  const [name, setName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [goal, setGoal] = useState('Muscle Gain');
+  const [submitting, setSubmitting] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+
+  async function handleTrialSubmit(e) {
+    e.preventDefault();
+    setSubmitting(true);
+    setErrorMsg('');
+
+    const { error } = await supabase
+      .from('trial_leads')
+      .insert([{ name, phone, goal }]);
+
+    setSubmitting(false);
+
+    if (error) {
+      setErrorMsg('Could not submit right now: ' + error.message);
+    } else {
+      setSubmitted(true);
+      setName('');
+      setPhone('');
+    }
+  }
+
   return (
     <main className="min-h-screen bg-zinc-950 text-white font-sans">
       {/* 1. NAVBAR */}
@@ -127,20 +160,97 @@ export default function Home() {
         </div>
       </section>
 
-      {/* 5. FREE TRIAL CTA */}
-      <section id="trial" className="max-w-3xl mx-auto px-6 py-16 text-center bg-zinc-900 rounded-3xl border border-zinc-800 mb-20">
-        <h2 className="text-3xl font-bold">Ready to Start?</h2>
-        <p className="text-zinc-400 mt-3">
-          Walk in today or message us on WhatsApp to claim your free 1-day pass.
+      {/* 5. FREE TRIAL BOOKING FORM */}
+      <section id="trial" className="max-w-xl mx-auto px-6 py-12 bg-zinc-900 rounded-3xl border border-zinc-800 mb-16">
+        <h2 className="text-3xl font-bold text-center">Book Your 1-Day Free Trial</h2>
+        <p className="text-zinc-400 mt-2 text-center text-sm">
+          Enter your details below and our trainer will call or WhatsApp you.
         </p>
-        <a
-          href="https://wa.me/919999999999?text=Hi!%20I%20want%20to%20book%20a%20free%20gym%20trial."
-          target="_blank"
-          className="inline-block mt-6 bg-green-500 hover:bg-green-600 text-black font-bold px-8 py-3.5 rounded-xl transition"
-        >
-          Book via WhatsApp
-        </a>
+
+        {submitted ? (
+          <div className="mt-6 bg-green-500/15 border border-green-500/40 text-green-400 rounded-2xl p-6 text-center">
+            <p className="font-bold text-lg">Trial Pass Booked! 🎉</p>
+            <p className="text-sm mt-1 text-zinc-300">
+              We saved your request. You can walk in anytime between 5:30 AM and 10:30 PM.
+            </p>
+            <button
+              onClick={() => setSubmitted(false)}
+              className="mt-4 text-xs underline text-zinc-300 cursor-pointer"
+            >
+              Book another trial
+            </button>
+          </div>
+        ) : (
+          <form onSubmit={handleTrialSubmit} className="mt-6 space-y-4">
+            <div>
+              <label className="block text-xs text-zinc-400 mb-1">Full Name</label>
+              <input
+                type="text"
+                required
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="e.g. Aarav Sharma"
+                className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-4 py-3 text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs text-zinc-400 mb-1">Phone / WhatsApp Number</label>
+              <input
+                type="tel"
+                required
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="10-digit mobile number"
+                className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-4 py-3 text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs text-zinc-400 mb-1">Your Fitness Goal</label>
+              <select
+                value={goal}
+                onChange={(e) => setGoal(e.target.value)}
+                className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-4 py-3 text-sm"
+              >
+                <option value="Muscle Gain">Muscle Gain</option>
+                <option value="Fat Loss">Fat Loss</option>
+                <option value="Strength & Conditioning">Strength & Conditioning</option>
+                <option value="General Fitness">General Fitness</option>
+              </select>
+            </div>
+
+            {errorMsg && <p className="text-red-400 text-xs">{errorMsg}</p>}
+
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full bg-orange-500 hover:bg-orange-600 text-black font-bold py-3.5 rounded-xl transition cursor-pointer"
+            >
+              {submitting ? 'Booking...' : 'Claim My 1-Day Free Trial'}
+            </button>
+          </form>
+        )}
+
+        <div className="mt-6 pt-5 border-t border-zinc-800 text-center">
+          <p className="text-zinc-500 text-xs mb-3">Prefer instant chat?</p>
+          <a
+            href="https://wa.me/919999999999?text=Hi!%20I%20want%20to%20book%20a%20free%20gym%20trial."
+            target="_blank"
+            className="inline-block bg-green-500 hover:bg-green-600 text-black font-bold px-6 py-2.5 rounded-xl text-sm transition"
+          >
+            Chat on WhatsApp
+          </a>
+        </div>
       </section>
+
+      {/* 6. FOOTER */}
+      <footer className="border-t border-zinc-800 py-8 text-center text-xs text-zinc-500">
+        <p>© {new Date().getFullYear()} IRONCORE Gym. All rights reserved.</p>
+        <Link href="/admin" className="inline-block mt-2 text-zinc-600 hover:text-zinc-300">
+          Staff CRM Login →
+        </Link>
+      </footer>
     </main>
   );
 }
