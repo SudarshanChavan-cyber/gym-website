@@ -28,6 +28,7 @@ export default function AdminDashboard() {
   const [checkIns, setCheckIns] = useState([]);
   const [loading, setLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [checkInBanner, setCheckInBanner] = useState(null);
 
   // Add Member Form State
   const [fullName, setFullName] = useState('');
@@ -231,6 +232,42 @@ export default function AdminDashboard() {
       member,
       daysLeft,
       scannedAt: scanTimestamp,
+    });
+  }
+
+  async function handleManualMemberCheckIn(member) {
+    const daysLeft = getDaysLeft(member.expiry_date);
+    const isExpired = daysLeft < 0;
+    const scanTimestamp = new Date().toISOString();
+
+    const { data: insertedRows, error } = await supabase
+      .from('check_ins')
+      .insert([
+        {
+          member_name: member.full_name,
+          qr_code_id: member.qr_code_id,
+          status: isExpired ? 'EXPIRED' : 'ALLOWED',
+          checked_in_at: scanTimestamp,
+        },
+      ])
+      .select();
+
+    if (error) {
+      alert('Check-in error: ' + error.message);
+      return;
+    }
+
+    if (insertedRows && insertedRows.length > 0) {
+      setCheckIns((prev) => [insertedRows[0], ...prev]);
+    } else {
+      fetchAllData();
+    }
+
+    setCheckInBanner({
+      type: isExpired ? 'expired' : 'allowed',
+      text: isExpired
+        ? `❌ ${member.full_name}'s membership is EXPIRED (${Math.abs(daysLeft)}d ago)!`
+        : `✅ ${member.full_name} checked in at ${formatISTDateTime(scanTimestamp)}`,
     });
   }
 
@@ -825,6 +862,25 @@ export default function AdminDashboard() {
                   className="bg-zinc-950 border border-zinc-700 rounded-xl px-3 py-2 text-xs w-full sm:w-64"
                 />
               </div>
+
+              {checkInBanner && (
+                <div
+                  className={`mx-5 mt-4 p-3 rounded-xl border flex items-center justify-between text-xs font-bold ${
+                    checkInBanner.type === 'allowed'
+                      ? 'bg-green-500/15 border-green-500/40 text-green-300'
+                      : 'bg-red-500/15 border-red-500/40 text-red-300'
+                  }`}
+                >
+                  <span>{checkInBanner.text}</span>
+                  <button
+                    onClick={() => setCheckInBanner(null)}
+                    className="ml-3 text-zinc-400 hover:text-white cursor-pointer"
+                  >
+                    ✕
+                  </button>
+                </div>
+              )}
+
               {loading ? (
                 <p className="p-6 text-zinc-400">Loading...</p>
               ) : filteredMembers.length === 0 ? (
@@ -869,6 +925,12 @@ export default function AdminDashboard() {
                         </div>
 
                         <div className="flex flex-wrap gap-2">
+                          <button
+                            onClick={() => handleManualMemberCheckIn(m)}
+                            className="bg-blue-500/20 hover:bg-blue-500/30 text-blue-300 text-xs font-semibold px-3 py-2 rounded-lg cursor-pointer"
+                          >
+                            ✓ Check In
+                          </button>
                           <button
                             onClick={() => setQrMember(m)}
                             className="bg-zinc-800 hover:bg-zinc-700 text-white text-xs font-semibold px-3 py-2 rounded-lg cursor-pointer"
