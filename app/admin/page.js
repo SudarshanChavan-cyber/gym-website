@@ -5,6 +5,14 @@ import Link from 'next/link';
 import { QRCodeSVG } from 'qrcode.react';
 import { supabase } from '../supabase';
 
+const COUNTRIES = [
+  { code: '+91', label: '🇮🇳 +91', name: 'India', digits: 10 },
+  { code: '+1', label: '🇺🇸 +1', name: 'USA', digits: 10 },
+  { code: '+44', label: '🇬🇧 +44', name: 'UK', digits: 10 },
+  { code: '+971', label: '🇦🇪 +971', name: 'UAE', digits: 9 },
+  { code: '+61', label: '🇦🇺 +61', name: 'Australia', digits: 9 },
+];
+
 export default function AdminDashboard() {
   // Auth State
   const [session, setSession] = useState(null);
@@ -19,16 +27,18 @@ export default function AdminDashboard() {
   const [members, setMembers] = useState([]);
   const [checkIns, setCheckIns] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
 
   // Add Member Form State
   const [fullName, setFullName] = useState('');
+  const [countryCode, setCountryCode] = useState('+91');
   const [phone, setPhone] = useState('');
   const [planName, setPlanName] = useState('Monthly');
   const [amountPaid, setAmountPaid] = useState(1499);
   const [expiryDate, setExpiryDate] = useState(() => {
     const d = new Date();
     d.setDate(d.getDate() + 30);
-    return d.toISOString().split('T')[0];
+    return d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
   });
   const [saving, setSaving] = useState(false);
   const [qrMember, setQrMember] = useState(null);
@@ -40,18 +50,55 @@ export default function AdminDashboard() {
   const [scanResult, setScanResult] = useState(null);
   const [checkingIn, setCheckingIn] = useState(false);
   const scannerRef = useRef(null);
+  const scanLockRef = useRef(false);
+
+  const selectedCountry =
+    COUNTRIES.find((c) => c.code === countryCode) || COUNTRIES[0];
+
+  function getISTDateString(dateInput = new Date()) {
+    return new Date(dateInput).toLocaleDateString('en-CA', {
+      timeZone: 'Asia/Kolkata',
+    });
+  }
+
+  function formatISTDateTime(dateInput) {
+    if (!dateInput) return 'Just now';
+    return new Date(dateInput).toLocaleString('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: true,
+    });
+  }
+
+  function getDaysLeft(dateStr) {
+    if (!dateStr) return 0;
+    const todayStr = getISTDateString();
+    const [ty, tm, td] = todayStr.split('-').map(Number);
+    const [ey, em, ed] = String(dateStr).slice(0, 10).split('-').map(Number);
+    const todayLocal = new Date(ty, tm - 1, td);
+    const expLocal = new Date(ey, em - 1, ed);
+    return Math.round((expLocal - todayLocal) / (1000 * 60 * 60 * 24));
+  }
 
   async function fetchAllData() {
     setLoading(true);
     const [leadsRes, membersRes, checkInsRes] = await Promise.all([
       supabase.from('trial_leads').select('*').order('created_at', { ascending: false }),
       supabase.from('members').select('*').order('expiry_date', { ascending: true }),
-      supabase.from('check_ins').select('*').order('checked_in_at', { ascending: false }).limit(25),
+      supabase.from('check_ins').select('*').order('checked_in_at', { ascending: false }).limit(100),
     ]);
 
     if (!leadsRes.error && leadsRes.data) setLeads(leadsRes.data);
     if (!membersRes.error && membersRes.data) setMembers(membersRes.data);
-    if (!checkInsRes.error && checkInsRes.data) setCheckIns(checkInsRes.data);
+    if (!checkInsRes.error && checkInsRes.data) {
+      setCheckIns(checkInsRes.data);
+    } else if (checkInsRes.error) {
+      setScannerError('Check-in history load error: ' + checkInsRes.error.message);
+    }
     setLoading(false);
   }
 
@@ -70,6 +117,7 @@ export default function AdminDashboard() {
     async function startCamera() {
       if (!scannerActive || activeTab !== 'checkin') return;
       setScannerError('');
+      scanLockRef.current = false;
 
       try {
         const { Html5Qrcode } = await import('html5-qrcode');
@@ -89,8 +137,10 @@ export default function AdminDashboard() {
 
         await html5QrCode.start(
           cameraId,
-          { fps: 10, qrbox: { width: 220, height: 220 } },
+          { fps: 15, qrbox: { width: 240, height: 240 } },
           (decodedText) => {
+            if (scanLockRef.current) return;
+            scanLockRef.current = true;
             setScannerActive(false);
             verifyAndCheckIn(decodedText);
           },
@@ -98,7 +148,9 @@ export default function AdminDashboard() {
         );
       } catch (err) {
         if (!cancelled) {
-          setScannerError('Camera error: ' + (err?.message || 'Permission denied. Use manual ID input.'));
+          setScannerError(
+            'Camera error: ' + (err?.message || 'Permission denied. Use manual ID input.')
+          );
           setScannerActive(false);
         }
       }
@@ -128,6 +180,7 @@ export default function AdminDashboard() {
 
     setCheckingIn(true);
     setScanResult(null);
+    setScannerError('');
 
     const { data: member, error } = await supabase
       .from('members')
@@ -149,14 +202,27 @@ export default function AdminDashboard() {
 
     const daysLeft = getDaysLeft(member.expiry_date);
     const isExpired = daysLeft < 0;
+    const scanTimestamp = new Date().toISOString();
 
-    await supabase.from('check_ins').insert([
-      {
-        member_name: member.full_name,
-        qr_code_id: member.qr_code_id,
-        status: isExpired ? 'EXPIRED' : 'ALLOWED',
-      },
-    ]);
+    const { data: insertedRows, error: checkInError } = await supabase
+      .from('check_ins')
+      .insert([
+        {
+          member_name: member.full_name,
+          qr_code_id: member.qr_code_id,
+          status: isExpired ? 'EXPIRED' : 'ALLOWED',
+          checked_in_at: scanTimestamp,
+        },
+      ])
+      .select();
+
+    if (checkInError) {
+      setScannerError('Could not save scan to check_ins table: ' + checkInError.message);
+    } else if (insertedRows && insertedRows.length > 0) {
+      setCheckIns((prev) => [insertedRows[0], ...prev]);
+    } else {
+      fetchAllData();
+    }
 
     setCheckingIn(false);
     setManualCode('');
@@ -164,8 +230,8 @@ export default function AdminDashboard() {
       status: isExpired ? 'expired' : 'allowed',
       member,
       daysLeft,
+      scannedAt: scanTimestamp,
     });
-    fetchAllData();
   }
 
   async function handleLogin(e) {
@@ -202,18 +268,25 @@ export default function AdminDashboard() {
       setAmountPaid(11999);
       d.setDate(d.getDate() + 365);
     }
-    setExpiryDate(d.toISOString().split('T')[0]);
+    setExpiryDate(getISTDateString(d));
   }
 
   async function handleAddMember(e) {
     e.preventDefault();
+    if (phone.length !== selectedCountry.digits) {
+      alert(
+        `Please enter a valid ${selectedCountry.digits}-digit mobile number for ${selectedCountry.name}.`
+      );
+      return;
+    }
+
     setSaving(true);
     const qrId = 'IRON-' + Math.floor(100000 + Math.random() * 900000);
 
     const { error } = await supabase.from('members').insert([
       {
-        full_name: fullName,
-        phone,
+        full_name: fullName.trim(),
+        phone: `${countryCode} ${phone}`,
         plan_name: planName,
         amount_paid: Number(amountPaid),
         expiry_date: expiryDate,
@@ -232,9 +305,10 @@ export default function AdminDashboard() {
   }
 
   async function handleRenew30Days(member) {
-    const baseDate = new Date(member.expiry_date) > new Date() ? new Date(member.expiry_date) : new Date();
+    const daysLeft = getDaysLeft(member.expiry_date);
+    const baseDate = daysLeft > 0 ? new Date(member.expiry_date) : new Date();
     baseDate.setDate(baseDate.getDate() + 30);
-    const newExpiry = baseDate.toISOString().split('T')[0];
+    const newExpiry = getISTDateString(baseDate);
 
     const { error } = await supabase
       .from('members')
@@ -247,17 +321,25 @@ export default function AdminDashboard() {
           status: 'allowed',
           member: { ...member, expiry_date: newExpiry },
           daysLeft: getDaysLeft(newExpiry),
+          scannedAt: scanResult.scannedAt || new Date().toISOString(),
         });
       }
       fetchAllData();
     }
   }
 
-  function getDaysLeft(dateStr) {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const exp = new Date(dateStr);
-    return Math.ceil((exp - today) / (1000 * 60 * 60 * 24));
+  async function handleDeleteMember(member) {
+    const confirmed = window.confirm(
+      `Delete ${member.full_name} (${member.qr_code_id})? This cannot be undone.`
+    );
+    if (!confirmed) return;
+
+    const { error } = await supabase.from('members').delete().eq('id', member.id);
+    if (error) {
+      alert('Error deleting member: ' + error.message);
+    } else {
+      fetchAllData();
+    }
   }
 
   function formatWhatsApp(phoneNum, message) {
@@ -266,7 +348,6 @@ export default function AdminDashboard() {
     return `https://wa.me/${fullNumber}?text=${encodeURIComponent(message)}`;
   }
 
-  // Loading Screen
   if (!authChecked) {
     return (
       <main className="min-h-screen bg-zinc-950 text-zinc-400 flex items-center justify-center">
@@ -275,7 +356,6 @@ export default function AdminDashboard() {
     );
   }
 
-  // Login Screen
   if (!session) {
     return (
       <main className="min-h-screen bg-zinc-950 text-white flex items-center justify-center p-6 font-sans">
@@ -334,6 +414,22 @@ export default function AdminDashboard() {
   const totalRevenue = members.reduce((sum, m) => sum + (m.amount_paid || 0), 0);
   const expiringCount = members.filter((m) => getDaysLeft(m.expiry_date) <= 5).length;
 
+  const todayIST = getISTDateString();
+  const todayCheckIns = checkIns.filter(
+    (c) => c.checked_in_at && getISTDateString(c.checked_in_at) === todayIST
+  );
+  const todayAllowedCount = todayCheckIns.filter((c) => c.status === 'ALLOWED').length;
+
+  const filteredMembers = members.filter((m) => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      m.full_name?.toLowerCase().includes(q) ||
+      m.phone?.toLowerCase().includes(q) ||
+      m.qr_code_id?.toLowerCase().includes(q)
+    );
+  });
+
   return (
     <main className="min-h-screen bg-zinc-950 text-white p-6 md:p-10 font-sans">
       <div className="max-w-6xl mx-auto">
@@ -367,14 +463,21 @@ export default function AdminDashboard() {
         </div>
 
         {/* Stat Cards */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mt-8">
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mt-8">
+          <div className="bg-zinc-900 border border-orange-500/40 rounded-2xl p-5">
+            <p className="text-zinc-400 text-xs uppercase">Scanned Today</p>
+            <p className="text-3xl font-extrabold text-orange-400 mt-1">{todayCheckIns.length}</p>
+            <p className="text-zinc-500 text-xs mt-1">{todayAllowedCount} allowed in</p>
+          </div>
           <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5">
             <p className="text-zinc-400 text-xs uppercase">Total Members</p>
             <p className="text-3xl font-extrabold text-white mt-1">{members.length}</p>
           </div>
           <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5">
             <p className="text-zinc-400 text-xs uppercase">Total Revenue</p>
-            <p className="text-3xl font-extrabold text-green-400 mt-1">₹{totalRevenue.toLocaleString('en-IN')}</p>
+            <p className="text-3xl font-extrabold text-green-400 mt-1">
+              ₹{totalRevenue.toLocaleString('en-IN')}
+            </p>
           </div>
           <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5">
             <p className="text-zinc-400 text-xs uppercase">Expiring / Expired</p>
@@ -391,10 +494,12 @@ export default function AdminDashboard() {
           <button
             onClick={() => setActiveTab('checkin')}
             className={`px-5 py-2.5 rounded-xl font-bold text-sm cursor-pointer transition ${
-              activeTab === 'checkin' ? 'bg-orange-500 text-black' : 'bg-zinc-900 text-zinc-300 border border-zinc-800'
+              activeTab === 'checkin'
+                ? 'bg-orange-500 text-black'
+                : 'bg-zinc-900 text-zinc-300 border border-zinc-800'
             }`}
           >
-            QR Check-In
+            QR Check-In ({todayCheckIns.length} today)
           </button>
           <button
             onClick={() => {
@@ -402,7 +507,9 @@ export default function AdminDashboard() {
               setActiveTab('members');
             }}
             className={`px-5 py-2.5 rounded-xl font-bold text-sm cursor-pointer transition ${
-              activeTab === 'members' ? 'bg-orange-500 text-black' : 'bg-zinc-900 text-zinc-300 border border-zinc-800'
+              activeTab === 'members'
+                ? 'bg-orange-500 text-black'
+                : 'bg-zinc-900 text-zinc-300 border border-zinc-800'
             }`}
           >
             Paying Members ({members.length})
@@ -413,7 +520,9 @@ export default function AdminDashboard() {
               setActiveTab('leads');
             }}
             className={`px-5 py-2.5 rounded-xl font-bold text-sm cursor-pointer transition ${
-              activeTab === 'leads' ? 'bg-orange-500 text-black' : 'bg-zinc-900 text-zinc-300 border border-zinc-800'
+              activeTab === 'leads'
+                ? 'bg-orange-500 text-black'
+                : 'bg-zinc-900 text-zinc-300 border border-zinc-800'
             }`}
           >
             Free Trial Leads ({leads.length})
@@ -423,7 +532,6 @@ export default function AdminDashboard() {
         {/* TAB 0: QR CHECK-IN SCANNER */}
         {activeTab === 'checkin' && (
           <div className="mt-6 grid lg:grid-cols-2 gap-8">
-            {/* Left: Scanner & Manual Entry */}
             <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-6">
               <h2 className="text-lg font-bold text-orange-400">Front Desk QR Check-In</h2>
               <p className="text-zinc-400 text-xs mt-1">
@@ -453,10 +561,13 @@ export default function AdminDashboard() {
                   </button>
                 )}
 
-                {scannerError && <p className="text-red-400 text-xs mt-3">{scannerError}</p>}
+                {scannerError && (
+                  <p className="text-red-400 text-xs mt-3 bg-red-500/10 border border-red-500/30 p-3 rounded-xl">
+                    {scannerError}
+                  </p>
+                )}
               </div>
 
-              {/* Manual Code Fallback */}
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -480,7 +591,6 @@ export default function AdminDashboard() {
                 </button>
               </form>
 
-              {/* Result Card */}
               {scanResult && (
                 <div
                   className={`mt-6 rounded-2xl p-5 border ${
@@ -494,7 +604,14 @@ export default function AdminDashboard() {
                       <p className="text-green-400 font-extrabold text-lg">✅ CHECK-IN ALLOWED</p>
                       <h3 className="text-2xl font-bold mt-1">{scanResult.member.full_name}</h3>
                       <p className="text-zinc-300 text-sm mt-1">
-                        {scanResult.member.plan_name} • {scanResult.daysLeft} days left (Expires {scanResult.member.expiry_date})
+                        {scanResult.member.plan_name} •{' '}
+                        {scanResult.daysLeft === 0
+                          ? 'Expires today'
+                          : `${scanResult.daysLeft} days left`}{' '}
+                        (Expires {scanResult.member.expiry_date})
+                      </p>
+                      <p className="text-zinc-400 text-xs mt-2 font-mono">
+                        🕒 Scanned at: {formatISTDateTime(scanResult.scannedAt)}
                       </p>
                     </div>
                   )}
@@ -504,7 +621,11 @@ export default function AdminDashboard() {
                       <p className="text-red-400 font-extrabold text-lg">❌ MEMBERSHIP EXPIRED</p>
                       <h3 className="text-2xl font-bold mt-1">{scanResult.member.full_name}</h3>
                       <p className="text-zinc-300 text-sm mt-1">
-                        Expired on {scanResult.member.expiry_date} ({Math.abs(scanResult.daysLeft)} days ago)
+                        Expired on {scanResult.member.expiry_date} (
+                        {Math.abs(scanResult.daysLeft)} days ago)
+                      </p>
+                      <p className="text-zinc-400 text-xs mt-2 font-mono">
+                        🕒 Scanned at: {formatISTDateTime(scanResult.scannedAt)}
                       </p>
                       <div className="flex flex-wrap gap-2 mt-4">
                         <button
@@ -553,10 +674,12 @@ export default function AdminDashboard() {
               )}
             </div>
 
-            {/* Right: Recent Check-Ins Log */}
             <div className="bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden h-fit">
-              <div className="p-5 border-b border-zinc-800 font-bold">
-                Recent Check-Ins ({checkIns.length})
+              <div className="p-5 border-b border-zinc-800 flex items-center justify-between">
+                <span className="font-bold">Recent Check-Ins</span>
+                <span className="text-xs text-orange-400 font-bold">
+                  {todayCheckIns.length} scanned today • {checkIns.length} total
+                </span>
               </div>
               {checkIns.length === 0 ? (
                 <p className="p-6 text-zinc-400 text-sm">No check-ins recorded yet.</p>
@@ -567,7 +690,7 @@ export default function AdminDashboard() {
                       <div>
                         <p className="font-bold text-sm">{c.member_name}</p>
                         <p className="text-zinc-400 text-xs font-mono">
-                          {c.qr_code_id} • {new Date(c.checked_in_at).toLocaleString('en-IN')}
+                          {c.qr_code_id} • {formatISTDateTime(c.checked_in_at)}
                         </p>
                       </div>
                       <span
@@ -605,15 +728,47 @@ export default function AdminDashboard() {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-zinc-400 mb-1">Phone / WhatsApp</label>
-                  <input
-                    type="tel"
-                    required
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder="10-digit mobile"
-                    className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-3 py-2.5 text-sm"
-                  />
+                  <div className="flex justify-between items-center mb-1">
+                    <label className="block text-xs text-zinc-400">Phone / WhatsApp</label>
+                    <span className="text-[11px] text-zinc-500">
+                      {phone.length}/{selectedCountry.digits}
+                    </span>
+                  </div>
+                  <div className="flex gap-2">
+                    <select
+                      value={countryCode}
+                      onChange={(e) => {
+                        const newCode = e.target.value;
+                        setCountryCode(newCode);
+                        const nextC =
+                          COUNTRIES.find((c) => c.code === newCode) || COUNTRIES[0];
+                        setPhone((prev) => prev.slice(0, nextC.digits));
+                      }}
+                      className="bg-zinc-950 border border-zinc-700 rounded-xl px-2 py-2.5 text-xs shrink-0"
+                    >
+                      {COUNTRIES.map((c) => (
+                        <option key={c.code} value={c.code}>
+                          {c.label}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="tel"
+                      inputMode="numeric"
+                      required
+                      value={phone}
+                      onChange={(e) =>
+                        setPhone(
+                          e.target.value
+                            .replace(/\D/g, '')
+                            .slice(0, selectedCountry.digits)
+                        )
+                      }
+                      maxLength={selectedCountry.digits}
+                      placeholder={`${selectedCountry.digits}-digit mobile`}
+                      className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-3 py-2.5 text-sm"
+                    />
+                  </div>
                 </div>
                 <div>
                   <label className="block text-xs text-zinc-400 mb-1">Plan</label>
@@ -660,14 +815,27 @@ export default function AdminDashboard() {
             </div>
 
             <div className="lg:col-span-2 bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden">
-              <div className="p-5 border-b border-zinc-800 font-bold">Member Directory (Sorted by Expiry)</div>
+              <div className="p-5 border-b border-zinc-800 flex flex-wrap items-center justify-between gap-3">
+                <span className="font-bold">Member Directory ({filteredMembers.length})</span>
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search name, phone, or IRON-..."
+                  className="bg-zinc-950 border border-zinc-700 rounded-xl px-3 py-2 text-xs w-full sm:w-64"
+                />
+              </div>
               {loading ? (
                 <p className="p-6 text-zinc-400">Loading...</p>
-              ) : members.length === 0 ? (
-                <p className="p-6 text-zinc-400">No members yet. Add your first member on the left!</p>
+              ) : filteredMembers.length === 0 ? (
+                <p className="p-6 text-zinc-400">
+                  {members.length === 0
+                    ? 'No members yet. Add your first member on the left!'
+                    : 'No members match your search.'}
+                </p>
               ) : (
                 <div className="divide-y divide-zinc-800">
-                  {members.map((m) => {
+                  {filteredMembers.map((m) => {
                     const daysLeft = getDaysLeft(m.expiry_date);
                     const isExpired = daysLeft < 0;
                     const isExpiringSoon = daysLeft >= 0 && daysLeft <= 5;
@@ -688,6 +856,8 @@ export default function AdminDashboard() {
                             >
                               {isExpired
                                 ? 'EXPIRED'
+                                : daysLeft === 0
+                                ? 'Expires Today'
                                 : isExpiringSoon
                                 ? `Expiring in ${daysLeft}d`
                                 : `Active (${daysLeft}d left)`}
@@ -721,6 +891,12 @@ export default function AdminDashboard() {
                           >
                             WhatsApp Alert
                           </a>
+                          <button
+                            onClick={() => handleDeleteMember(m)}
+                            className="bg-red-500/15 hover:bg-red-500/30 text-red-400 text-xs font-semibold px-3 py-2 rounded-lg cursor-pointer"
+                          >
+                            Delete
+                          </button>
                         </div>
                       </div>
                     );
@@ -744,7 +920,7 @@ export default function AdminDashboard() {
                     <div>
                       <h3 className="font-bold text-lg">{lead.name}</h3>
                       <p className="text-zinc-400 text-sm">
-                        📞 {lead.phone} • 🎯 {lead.goal} • 📅 {new Date(lead.created_at).toLocaleDateString('en-IN')}
+                        📞 {lead.phone} • 🎯 {lead.goal} • 📅 {formatISTDateTime(lead.created_at)}
                       </p>
                     </div>
                     <a
